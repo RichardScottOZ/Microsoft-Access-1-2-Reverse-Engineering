@@ -29,6 +29,21 @@ python mdb_extract.py a.mdb --diff-page 0 --diff-with b.mdb
 
 ## Methodology
 
-The Jet 1.0, 1.1, and 2.0 format support in `mdb_extract.py` was developed through clean-room reverse engineering directly from early-1990s `.mdb` database files (e.g., 1993–1995 CICA Shareware CD-ROM Access 1.x/2.0 archives). No Microsoft Jet 1.x/2.0 documentation or third-party Jet 1.x/2.0 parser source code was consulted—only empirical binary inspection of the sample files starting from general familiarity with Jet 3/4 concepts.
+The Jet 1.0, 1.1, and 2.0 format support in `mdb_extract.py` was developed through clean-room reverse engineering directly from early-1990s `.mdb` database files listed via [RichardScottOZ/microsoft-access-1-2](https://github.com/RichardScottOZ/microsoft-access-1-2) (specifically 1993–1995 CICA Shareware CD-ROM Access 1.x/2.0 archives). No Microsoft Jet 1.x/2.0 documentation or third-party Jet 1.x/2.0 parser source code was consulted—only empirical binary inspection of the sample files starting from general familiarity with Jet 3/4 concepts.
 
 Because of this, some rarely used Jet 1.x/2.0 edge cases (such as encrypted/compressed databases or unusual field types not present in the tested archives) may still need refinement as more historical sample files are tested.
+
+## Tested Sample Databases
+
+Verified (catalog, schema, CSV, and SQLite export) against 8 historical `.mdb` files from the CICA Shareware CD-ROM mirrors referenced in [microsoft-access-1-2](https://github.com/RichardScottOZ/microsoft-access-1-2):
+
+| Database | Source Archive | Detected Format | User Tables | Rows Exported |
+|---|---|---|---:|---:|
+| `CONTACTS.MDB` | `CONTAC.ZIP` (Apr 1994 CICA) | Jet 1.0 / Access 1.0 | 2 | 0 |
+| `GALAXY2.MDB` | `GALXY2.ZIP` (Apr 1994 CICA) | Jet 1.0 / Access 1.0 | 4 | 33 |
+| `DISSERT1.MDB` | `LITBASE.ZIP` (Apr 1994 CICA) | Jet 1.0 / Access 1.0 | 5 | 41 |
+| `DEJEAN.MDB` | `DEJEAN.ZIP` (Apr 1994 CICA) | Jet 1.0 / Access 1.0 | 3 | 4,766 |
+| `MEMBERS.MDB` | `MEMBER.ZIP` (Apr 1994 CICA) | Jet 1.1 / Access 1.1 | 15 | 266 |
+| `DUMMY.MDB` | `INUMMDB.ZIP` (Aug 1995 CICA) | Jet 1.1 / Access 1.1 | 3 | 1 |
+| `LIT_CODE.MDB` | `LITBAS20.ZIP` (Aug 1995 CICA) | Jet 2.0 / Access 2.0 | 0 *(5 linked)* | 0 |
+| `LIT_DATA.MDB` | `LITBAS20.ZIP` (Aug 1995 CICA) | Jet 2.0 / Access 2.0 | 5 | 1 |
