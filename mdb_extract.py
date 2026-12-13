@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Inspect a Jet 3 (2 KB-page) or Jet 4 (4 KB-page) Microsoft Access .mdb file and export to CSV or SQLite."""
+"""Inspect a Jet 1.x/2.0, Jet 3 (2 KB-page), or Jet 4 (4 KB-page) Microsoft Access .mdb file and export to CSV or SQLite."""
 
 import argparse
 import csv
@@ -21,6 +21,17 @@ PAGE_TYPES = {
     0x05: "USAGE_BITMAP",
 }
 
+JET12_PAGE_TYPES = {
+    0x00: "FREE",
+    0x01: "USAGE_BITMAP (Header)",
+    0x02: "IDX_INTERMEDIATE",
+    0x03: "IDX_ROOT",
+    0x04: "IDX_LEAF",
+    0x05: "TDEF (Table Def)",
+    0x06: "DATA",
+    0x07: "DB_LOCK",
+}
+
 MSYS_OBJ_TYPES = {
     1: "Local Table",
     2: "Database",
@@ -33,6 +44,7 @@ MSYS_OBJ_TYPES = {
     -32766: "Macro",
     -32764: "Report",
     -32761: "Module",
+    -32760: "Table Datasheet",
 }
 
 COL_TYPES = {
@@ -79,7 +91,29 @@ class JetFormat:
     row_table_offset: int
     row_offset_mask: int
     fixed_start: int
+    is_jet12: bool = False
+    data_page_type: int = 0x01
+    tdef_page_type: int = 0x02
+    msys_objects_tdef: int = 2
 
+
+JET10 = JetFormat(
+    version=7,
+    name="Jet 1.0 / Access 1.0 (2 KB pages)",
+    is_jet4=False,
+    page_size=0x800,
+    row_count_offset=0x08,
+    row_table_offset=0x14,
+    row_offset_mask=0x07FF,
+    fixed_start=4,
+    is_jet12=True,
+    data_page_type=0x06,
+    tdef_page_type=0x05,
+    msys_objects_tdef=3,
+)
+
+JET11 = replace(JET10, version=8, name="Jet 1.1 / Access 1.1 (2 KB pages)")
+JET20 = replace(JET10, version=9, name="Jet 2.0 / Access 2.0 (2 KB pages)")
 
 JET3 = JetFormat(
     version=0,
@@ -104,10 +138,23 @@ JET4 = JetFormat(
 )
 
 
+def page_type_map(fmt: JetFormat) -> dict[int, str]:
+    return JET12_PAGE_TYPES if fmt.is_jet12 else PAGE_TYPES
+
+
 def detect_jet_format(data: bytes) -> JetFormat:
-    """Auto-detect Jet 3 (2 KB) vs Jet 4 (4 KB) from Page 0 byte 0x14."""
+    """Auto-detect Jet 1.x/2.0 (2 KB), Jet 3 (2 KB), or Jet 4/ACE (4 KB)."""
     if len(data) < 0x18:
         raise ValueError("File is too small to contain a Jet header.")
+    if len(data) >= 0x410 and data[0] == 0x01 and data[0x406:0x40A] == b"Rich":
+        ver12 = struct.unpack_from("<I", data, 0x40A)[0]
+        if ver12 == 7:
+            return JET10
+        if ver12 == 8:
+            return JET11
+        if ver12 == 9:
+            return JET20
+        return replace(JET10, version=ver12, name=f"Jet 1.x/2.0 v{ver12} (2 KB pages)")
     ver = struct.unpack_from("<I", data, 0x14)[0]
     if ver == 0:
         return JET3
@@ -129,11 +176,14 @@ def detect_jet_format(data: bytes) -> JetFormat:
 
 def resolve_jet_format(
     data: bytes,
+    force_jet12: bool = False,
     force_jet3: bool = False,
     page_size: int | None = None,
 ) -> JetFormat:
     """Resolve the active JetFormat, applying any CLI overrides."""
-    if force_jet3:
+    if force_jet12:
+        fmt = replace(JET10, name="Jet 1.x/2.0 (forced)")
+    elif force_jet3:
         fmt = replace(JET3, name="Jet 3 (forced)")
     else:
         fmt = detect_jet_format(data)
@@ -195,7 +245,7 @@ def dump_page(data: bytes, page_num: int, fmt: JetFormat) -> None:
     offset = page_num * fmt.page_size
     page = data[offset : offset + fmt.page_size]
     b0, b1 = page[0], page[1]
-    label = PAGE_TYPES.get(b0, f"UNKNOWN (0x{b0:02X})")
+    label = page_type_map(fmt).get(b0, f"UNKNOWN (0x{b0:02X})")
 
     print(
         f"\n=== Page {page_num} (file offset 0x{offset:06X}, "
@@ -328,8 +378,135 @@ def read_tdef_blob(data: bytes, start_page: int, fmt: JetFormat) -> bytes:
     return b"".join(chunks)
 
 
+def iter_jet12_table_pages(data: bytes, tdef_page: int, fmt: JetFormat) -> list[int]:
+    """Walk the Jet 1.x/2.0 0x05 TDEF -> 0x06 DATA page linked list."""
+    num_pages = len(data) // fmt.page_size
+    if tdef_page <= 0 or tdef_page >= num_pages:
+        return []
+    tpage = data[tdef_page * fmt.page_size : (tdef_page + 1) * fmt.page_size]
+    if tpage[0] != 0x05 or struct.unpack_from("<I", tpage, 0x04)[0] != tdef_page:
+        return []
+
+    pages: list[int] = []
+    visited: set[int] = set()
+    cur = struct.unpack_from("<I", tpage, 0x0C)[0]
+    while cur != 0 and cur < num_pages and cur not in visited:
+        visited.add(cur)
+        dp = data[cur * fmt.page_size : (cur + 1) * fmt.page_size]
+        if dp[0] != 0x06 or struct.unpack_from("<I", dp, 0x04)[0] != tdef_page:
+            break
+        pages.append(cur)
+        cur = struct.unpack_from("<I", dp, 0x0C)[0]
+    return pages
+
+
+def parse_tdef_jet12(data: bytes, tdef_page: int, fmt: JetFormat) -> tuple[dict, list[ColumnDef]]:
+    """Parse Jet 1.0/1.1/2.0 table schema from MSysColumns (table ID 4) and 0x05 TDEF page."""
+    num_pages = len(data) // fmt.page_size
+    if tdef_page <= 0 or tdef_page >= num_pages:
+        raise ValueError(f"Page {tdef_page} out of range (0..{num_pages - 1}).")
+    tpage = data[tdef_page * fmt.page_size : (tdef_page + 1) * fmt.page_size]
+    if tpage[0] != 0x05:
+        raise ValueError(
+            f"Page {tdef_page} is not a valid Jet 1.x/2.0 TDEF (0x05) page (found 0x{tpage[0]:02X})."
+        )
+
+    raw_defs: list[tuple[tuple[int, int, int], ColumnDef]] = []
+    seq = 0
+    for p in iter_jet12_table_pages(data, 4, fmt):
+        page = data[p * fmt.page_size : (p + 1) * fmt.page_size]
+        for _idx, _start, _end, _raw, is_deleted, is_overflow, row in iter_data_rows(page, fmt):
+            if is_deleted or is_overflow or row is None or len(row) < 13:
+                continue
+            if struct.unpack_from("<i", row, 4)[0] != tdef_page:
+                continue
+
+            rmeta, var_vals, err = parse_var_cols(row, fmt)
+            if err or rmeta is None:
+                continue
+
+            w0, b2, b3 = struct.unpack_from("<HBB", row, 8)
+            col_type = row[12]
+            name = decode_jet_text(var_vals[0], fmt) if (var_vals and var_vals[0]) else f"col_{seq}"
+
+            if w0 >= 0x07D5:
+                is_fixed = True
+                fixed_idx = b2
+                fixed_offset = (w0 - 0x07D1) - fmt.fixed_start
+                var_col_num = 0
+                flags = 0x01
+            else:
+                is_fixed = False
+                fixed_idx = 0
+                fixed_offset = 0
+                var_col_num = 0x07D0 - w0
+                flags = 0x00
+
+            # PresentationOrder is fixed column index 10 at row offset 19 (int16) in MSysColumns
+            null_mask = rmeta["null_mask"]
+            po_byte = len(null_mask) - 1 - (10 // 8)
+            has_po = 0 <= po_byte < len(null_mask) and bool(null_mask[po_byte] & (1 << (10 % 8)))
+            if has_po and len(row) >= 21:
+                pres_order = struct.unpack_from("<h", row, 19)[0]
+                sort_key = (0, pres_order, seq)
+            else:
+                sort_key = (1, 0, seq)
+
+            col = ColumnDef(
+                name=name,
+                col_type=col_type,
+                col_id=fixed_idx if is_fixed else var_col_num,
+                var_col_num=var_col_num,
+                col_num=seq,
+                flags=flags,
+                fixed_offset=fixed_offset,
+                col_size=b3,
+            )
+            raw_defs.append((sort_key, col))
+            seq += 1
+
+    raw_defs.sort(key=lambda item: item[0])
+    columns: list[ColumnDef] = []
+    for display_idx, (_key, col) in enumerate(raw_defs):
+        col.col_num = display_idx
+        columns.append(col)
+
+    num_rows = 0
+    for p in iter_jet12_table_pages(data, tdef_page, fmt):
+        page = data[p * fmt.page_size : (p + 1) * fmt.page_size]
+        for _idx, _start, _end, _raw, is_deleted, is_overflow, row in iter_data_rows(page, fmt):
+            if not is_deleted and not is_overflow and row is not None:
+                num_rows += 1
+
+    num_idxs = 0
+    for p in iter_jet12_table_pages(data, 5, fmt):
+        page = data[p * fmt.page_size : (p + 1) * fmt.page_size]
+        for _idx, _start, _end, _raw, is_deleted, is_overflow, row in iter_data_rows(page, fmt):
+            if not is_deleted and not is_overflow and row is not None and len(row) >= 8:
+                if struct.unpack_from("<i", row, 4)[0] == tdef_page:
+                    num_idxs += 1
+
+    num_var_cols = sum(1 for c in columns if not c.is_fixed)
+    meta = {
+        "tdef_page": tdef_page,
+        "tdef_len": fmt.page_size,
+        "num_rows": num_rows,
+        "autonum": 0,
+        "table_type": tpage[0],
+        "max_cols": len(columns),
+        "num_var_cols": num_var_cols,
+        "num_cols": len(columns),
+        "num_idxs": num_idxs,
+        "num_real_idxs": num_idxs,
+    }
+    return meta, columns
+
+
 def parse_tdef(data: bytes, tdef_page: int, fmt: JetFormat) -> tuple[dict, list[ColumnDef]]:
-    """Parse Jet 3 or Jet 4 TDEF header, column definitions, and column names."""
+    """Parse Jet 1.x/2.0, Jet 3, or Jet 4 TDEF header, column definitions, and column names."""
+    if fmt.is_jet12:
+        return parse_tdef_jet12(data, tdef_page, fmt)
+
     blob = read_tdef_blob(data, tdef_page, fmt)
 
     if fmt.is_jet4:
@@ -417,12 +594,45 @@ def parse_tdef(data: bytes, tdef_page: int, fmt: JetFormat) -> tuple[dict, list[
 
 
 def parse_var_cols(row: bytes, fmt: JetFormat) -> tuple[dict | None, list[bytes | None], str | None]:
-    """Parse the variable-length column table at the end of a Jet 3 or Jet 4 row."""
+    """Parse the variable-length column table at the end of a Jet 1.x/2.0, Jet 3, or Jet 4 row."""
     row_len = len(row)
-    if row_len < (5 if fmt.is_jet4 else 3):
+    min_row = 6 if fmt.is_jet12 else (5 if fmt.is_jet4 else 3)
+    if row_len < min_row:
         return None, [], "Row too short to decode."
 
-    if fmt.is_jet4:
+    if fmt.is_jet12:
+        num_fixed = row[2]
+        var_col_count = row[3]
+        num_cols = num_fixed + var_col_count
+        bitmask_sz = (num_fixed + 7) // 8
+        num_jumps = (row_len - 1) // 256
+        jump_start = row_len - bitmask_sz - num_jumps
+        var_count_pos = jump_start - 1
+        table_len = var_col_count + 1
+        table_start = var_count_pos - table_len
+        if var_count_pos < 4 or table_start < 4:
+            return None, [], f"Trailer exceeds row bounds (nf={num_fixed}, nv={var_col_count}, len={row_len})."
+
+        null_mask = row[row_len - bitmask_sz :]
+        jumps = row[jump_start : row_len - bitmask_sz] if num_jumps > 0 else b""
+        rev_offsets = [row[var_count_pos - 1 - i] for i in range(table_len)]
+
+        def _apply_jumps(jlist: bytes | list[int]) -> list[int]:
+            out: list[int] = []
+            j_idx = 0
+            for i in range(var_col_count):
+                while j_idx < num_jumps and i >= jlist[j_idx]:
+                    j_idx += 1
+                out.append(rev_offsets[i] + j_idx * 256)
+            out.append(table_start)
+            return out
+
+        adj_offsets = _apply_jumps(jumps)
+        if num_jumps > 1 and any(adj_offsets[i] > adj_offsets[i + 1] for i in range(var_col_count)):
+            alt = _apply_jumps(list(reversed(jumps)))
+            if not any(alt[i] > alt[i + 1] for i in range(var_col_count)):
+                adj_offsets = alt
+    elif fmt.is_jet4:
         num_cols = struct.unpack_from("<H", row, 0)[0]
         bitmask_sz = (num_cols + 7) // 8
         var_count_pos = row_len - bitmask_sz - 2
@@ -491,13 +701,13 @@ def parse_var_cols(row: bytes, fmt: JetFormat) -> tuple[dict | None, list[bytes 
 
 
 def read_page_row(data: bytes, page_num: int, row_num: int, fmt: JetFormat) -> bytes | None:
-    """Fetch a single raw row by (page_num, row_num) from a DATA/LVAL (0x01) page."""
+    """Fetch a single raw row by (page_num, row_num) from a DATA/LVAL page."""
     num_pages = len(data) // fmt.page_size
     if page_num <= 0 or page_num >= num_pages:
         return None
 
     page = data[page_num * fmt.page_size : (page_num + 1) * fmt.page_size]
-    if page[0] != 0x01:
+    if page[0] != fmt.data_page_type:
         return None
 
     num_rows = struct.unpack_from("<H", page, fmt.row_count_offset)[0]
@@ -506,6 +716,19 @@ def read_page_row(data: bytes, page_num: int, row_num: int, fmt: JetFormat) -> b
         return None
 
     raw_offsets = struct.unpack_from(f"<{num_rows}H", page, fmt.row_table_offset)
+    if fmt.is_jet12:
+        raw_off = raw_offsets[row_num]
+        if (raw_off & 0x1000) == 0:
+            return None
+        row_start = raw_off & fmt.row_offset_mask
+        if row_start < table_end or row_start + 2 > fmt.page_size:
+            return None
+        rlen = struct.unpack_from("<H", page, row_start)[0]
+        row_end = row_start + rlen
+        if rlen < 2 or row_end > fmt.page_size:
+            return None
+        return page[row_start:row_end]
+
     row_start = raw_offsets[row_num] & fmt.row_offset_mask
     row_end = fmt.page_size if row_num == 0 else (raw_offsets[row_num - 1] & fmt.row_offset_mask)
 
@@ -515,7 +738,35 @@ def read_page_row(data: bytes, page_num: int, row_num: int, fmt: JetFormat) -> b
 
 
 def resolve_lval(data: bytes, raw: bytes, fmt: JetFormat) -> bytes | None:
-    """Resolve a Jet 3/4 LVAL (Memo/OLE) 12-byte descriptor (inline, single-page, or multi-page chain)."""
+    """Resolve a Jet 1.x/2.0 or Jet 3/4 LVAL (Memo/OLE) descriptor."""
+    if fmt.is_jet12:
+        if len(raw) < 4:
+            return None
+        if raw[3] & 0x80:
+            return raw[4:]
+        if len(raw) < 8:
+            return None
+        expected_len = struct.unpack_from("<I", raw, 0)[0] & 0x3FFFFFFF
+        cur_row = raw[4]
+        cur_page = int.from_bytes(raw[5:8], "little")
+        parts: list[bytes] = []
+        visited: set[tuple[int, int]] = set()
+
+        while cur_page != 0 and (cur_page, cur_row) not in visited:
+            visited.add((cur_page, cur_row))
+            chunk = read_page_row(data, cur_page, cur_row, fmt)
+            if chunk is None or len(chunk) < 10:
+                break
+            next_row = chunk[2]
+            next_page = int.from_bytes(chunk[3:6], "little")
+            parts.append(chunk[10:])
+            cur_page, cur_row = next_page, next_row
+
+        if not parts:
+            return None
+        combined = b"".join(parts)
+        return combined[:expected_len] if expected_len else combined
+
     if len(raw) < 12:
         return None
 
@@ -565,6 +816,28 @@ def iter_data_rows(page: bytes, fmt: JetFormat):
         return
 
     raw_offsets = struct.unpack_from(f"<{num_rows}H", page, fmt.row_table_offset)
+
+    if fmt.is_jet12:
+        for idx, raw_off in enumerate(raw_offsets):
+            flags = raw_off & 0xF800
+            is_live = bool(raw_off & 0x1000)
+            is_overflow = flags == 0x2000
+            is_deleted = not is_live and not is_overflow
+            row_start = raw_off & fmt.row_offset_mask
+
+            if not is_live or row_start < table_end or row_start + 2 > fmt.page_size:
+                yield idx, row_start, row_start, raw_off, is_deleted, is_overflow, None
+                continue
+
+            rlen = struct.unpack_from("<H", page, row_start)[0]
+            row_end = row_start + rlen
+            if rlen < 4 or row_end > fmt.page_size:
+                yield idx, row_start, row_end, raw_off, is_deleted, is_overflow, None
+                continue
+
+            yield idx, row_start, row_end, raw_off, False, False, page[row_start:row_end]
+        return
+
     prev_end = fmt.page_size
 
     for idx, raw_off in enumerate(raw_offsets):
@@ -627,11 +900,16 @@ def iter_decoded_table_rows(
     fmt: JetFormat,
 ):
     """Yield decoded rows as lists of native Python values."""
-    for p in data_pages:
+    if fmt.is_jet12:
+        pages_to_scan = iter_jet12_table_pages(data, tdef_page, fmt)
+    else:
+        pages_to_scan = [
+            p for p in data_pages if struct.unpack_from("<I", data, p * fmt.page_size + 0x04)[0] == tdef_page
+        ]
+
+    for p in pages_to_scan:
         offset = p * fmt.page_size
         page = data[offset : offset + fmt.page_size]
-        if struct.unpack_from("<I", page, 0x04)[0] != tdef_page:
-            continue
 
         for _idx, _start, _end, _raw, is_deleted, is_overflow, row in iter_data_rows(page, fmt):
             if is_deleted or is_overflow or row is None:
@@ -645,6 +923,26 @@ def iter_decoded_table_rows(
             out_row: list[Any] = []
 
             for c in columns:
+                if fmt.is_jet12:
+                    if c.is_fixed:
+                        byte_idx = len(null_mask) - 1 - (c.col_id // 8)
+                        bit_idx = c.col_id % 8
+                        bit_set = bool(null_mask[byte_idx] & (1 << bit_idx)) if 0 <= byte_idx < len(null_mask) else False
+                        if c.col_type == 0x01:
+                            out_row.append(bit_set)
+                            continue
+                        if not bit_set:
+                            out_row.append(None)
+                            continue
+                        start = fmt.fixed_start + c.fixed_offset
+                        end = start + c.col_size
+                        raw = row[start:end] if end <= len(row) else b""
+                        out_row.append(decode_field_native(c, raw, data, fmt))
+                    else:
+                        val = var_vals[c.var_col_num] if c.var_col_num < len(var_vals) else None
+                        out_row.append(None if not val else decode_field_native(c, val, data, fmt))
+                    continue
+
                 byte_idx = c.col_num // 8
                 bit_idx = c.col_num % 8
                 bit_set = bool(null_mask[byte_idx] & (1 << bit_idx)) if byte_idx < len(null_mask) else False
@@ -723,15 +1021,22 @@ def export_table_csv(
 
 
 def get_msys_entries(data: bytes, data_pages: list[int], fmt: JetFormat) -> list[tuple[int, int, int, str, int]]:
-    """Return list of (obj_id, parent_id, obj_type, name, src_page) from MSysObjects (tdef_pg == 2)."""
+    """Return list of (obj_id, parent_id, obj_type, name, src_page) from MSysObjects."""
     entries: list[tuple[int, int, int, str, int]] = []
     min_len = fmt.fixed_start + 10
 
-    for p in data_pages:
+    if fmt.is_jet12:
+        pages_to_scan = iter_jet12_table_pages(data, fmt.msys_objects_tdef, fmt)
+    else:
+        pages_to_scan = [
+            p
+            for p in data_pages
+            if struct.unpack_from("<I", data, p * fmt.page_size + 0x04)[0] == fmt.msys_objects_tdef
+        ]
+
+    for p in pages_to_scan:
         offset = p * fmt.page_size
         page = data[offset : offset + fmt.page_size]
-        if struct.unpack_from("<I", page, 0x04)[0] != 2:
-            continue
 
         for _idx, _start, _end, _raw, is_deleted, is_overflow, row in iter_data_rows(page, fmt):
             if is_deleted or is_overflow or row is None or len(row) < min_len:
@@ -865,7 +1170,12 @@ def export_all_sqlite(
 def inspect_mdb(args: argparse.Namespace) -> None:
     data = args.file.read_bytes()
     size = len(data)
-    fmt = resolve_jet_format(data, force_jet3=args.force_jet3, page_size=args.page_size)
+    fmt = resolve_jet_format(
+        data,
+        force_jet12=args.force_jet12,
+        force_jet3=args.force_jet3,
+        page_size=args.page_size,
+    )
     num_pages, remainder = divmod(size, fmt.page_size)
 
     print(
@@ -894,7 +1204,7 @@ def inspect_mdb(args: argparse.Namespace) -> None:
     for p in range(num_pages):
         b0 = data[p * fmt.page_size]
         counts[b0] += 1
-        if b0 == 0x01:
+        if b0 == fmt.data_page_type:
             data_pages.append(p)
 
     if args.export_sqlite:
@@ -924,21 +1234,38 @@ def inspect_mdb(args: argparse.Namespace) -> None:
 
     page0 = data[: fmt.page_size]
     print("\n=== Page 0 Header ===")
-    print(f"  Magic (0x00..0x03):   {page0[0x00:0x04].hex(' ').upper()}")
-    print(f"  Sig   (0x04..0x13):   {page0[0x04:0x14]!r}")
-    ver = struct.unpack_from("<I", page0, 0x14)[0]
-    print(f"  Ver   (0x14..0x17):   {page0[0x14:0x18].hex(' ').upper()} (uint32 LE: 0x{ver:08X})")
-    print("\n  First 0xA0 bytes of Page 0:")
-    print(hexdump(page0[:0xA0], base_offset=0))
+    if fmt.is_jet12:
+        print(f"  Page0 Type (0x00..0x03): {page0[0x00:0x04].hex(' ').upper()}")
+        sig = page0[0x406:0x40A]
+        ver12 = struct.unpack_from("<I", page0, 0x40A)[0]
+        lcid, cp = struct.unpack_from("<HH", page0, 0x412)
+        sys_pgs = struct.unpack_from("<6I", page0, 0x418)
+        print(f"  Sig        (0x406..0x409): {sig!r}")
+        print(f"  Ver        (0x40A..0x40D): {page0[0x40A:0x40E].hex(' ').upper()} (uint32 LE: {ver12} / 0x{ver12:02X})")
+        print(f"  LCID / CP  (0x412..0x415): 0x{lcid:04X} / cp{cp}")
+        print(f"  Sys TDEFs  (0x418..0x42F): {list(sys_pgs)}")
+        print("\n  Jet 1.x/2.0 Header Block (0x400..0x430):")
+        print(hexdump(page0[0x400:0x430], base_offset=0x400))
+    else:
+        print(f"  Magic (0x00..0x03):   {page0[0x00:0x04].hex(' ').upper()}")
+        print(f"  Sig   (0x04..0x13):   {page0[0x04:0x14]!r}")
+        ver = struct.unpack_from("<I", page0, 0x14)[0]
+        print(f"  Ver   (0x14..0x17):   {page0[0x14:0x18].hex(' ').upper()} (uint32 LE: 0x{ver:08X})")
+        print("\n  First 0xA0 bytes of Page 0:")
+        print(hexdump(page0[:0xA0], base_offset=0))
 
+    ptypes = page_type_map(fmt)
     print("\n=== Summary by Page Type ===")
     for ptype, count in sorted(counts.items()):
-        print(f"  0x{ptype:02X} ({PAGE_TYPES.get(ptype, f'UNKNOWN (0x{ptype:02X})')}): {count}")
+        print(f"  0x{ptype:02X} ({ptypes.get(ptype, f'UNKNOWN (0x{ptype:02X})')}): {count}")
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Inspect a Jet 3 (2 KB) or Jet 4 (4 KB) Microsoft Access .mdb file.")
+    parser = argparse.ArgumentParser(
+        description="Inspect a Jet 1.x/2.0, Jet 3 (2 KB), or Jet 4 (4 KB) Microsoft Access .mdb file."
+    )
     parser.add_argument("file", type=Path, help="Path to the .mdb file")
+    parser.add_argument("--force-jet12", action="store_true", help="Force Jet 1.x/2.0 layout regardless of header bytes")
     parser.add_argument("--force-jet3", action="store_true", help="Force Jet 3 layout regardless of version bytes at 0x14")
     parser.add_argument(
         "--page-size",
