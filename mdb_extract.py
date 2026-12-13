@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """Inspect a Jet 1.x/2.0, Jet 3 (2 KB-page), or Jet 4 (4 KB-page) Microsoft Access .mdb file and export to CSV or SQLite."""
 
 import argparse

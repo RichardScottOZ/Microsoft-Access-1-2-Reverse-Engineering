@@ -47,3 +47,7 @@ Verified (catalog, schema, CSV, and SQLite export) against 8 historical `.mdb` f
 | `DUMMY.MDB` | `INUMMDB.ZIP` (Aug 1995 CICA) | Jet 1.1 / Access 1.1 | 3 | 1 |
 | `LIT_CODE.MDB` | `LITBAS20.ZIP` (Aug 1995 CICA) | Jet 2.0 / Access 2.0 | 0 *(5 linked)* | 0 |
 | `LIT_DATA.MDB` | `LITBAS20.ZIP` (Aug 1995 CICA) | Jet 2.0 / Access 2.0 | 5 | 1 |
+
+## License
+
+This project is licensed under the [MIT License](LICENSE). This license applies to the code and documentation in this repository; any third-party historical `.mdb` sample files obtained from external archives remain subject to their respective terms.
