@@ -30,7 +30,8 @@ JET12_PAGE_TYPES = {
     0x04: "IDX_LEAF",
     0x05: "TDEF (Table Def)",
     0x06: "DATA",
-    0x07: "DB_LOCK",
+    0x07: "EXT_USAGE_BITMAP",
+    0x08: "IDX_OVERFLOW",
 }
 
 MSYS_OBJ_TYPES = {
@@ -618,21 +619,15 @@ def parse_var_cols(row: bytes, fmt: JetFormat) -> tuple[dict | None, list[bytes 
         jumps = row[jump_start : row_len - bitmask_sz] if num_jumps > 0 else b""
         rev_offsets = [row[var_count_pos - 1 - i] for i in range(table_len)]
 
-        def _apply_jumps(jlist: bytes | list[int]) -> list[int]:
-            out: list[int] = []
-            j_idx = 0
-            for i in range(var_col_count):
-                while j_idx < num_jumps and i >= jlist[j_idx]:
-                    j_idx += 1
-                out.append(rev_offsets[i] + j_idx * 256)
-            out.append(table_start)
-            return out
-
-        adj_offsets = _apply_jumps(jumps)
-        if num_jumps > 1 and any(adj_offsets[i] > adj_offsets[i + 1] for i in range(var_col_count)):
-            alt = _apply_jumps(list(reversed(jumps)))
-            if not any(alt[i] > alt[i + 1] for i in range(var_col_count)):
-                adj_offsets = alt
+        # Jet 1.x/2.0 stores jump indices right-to-left (highest boundary first)
+        jumps_fwd = list(reversed(jumps))
+        adj_offsets = []
+        j_idx = 0
+        for i in range(var_col_count):
+            while j_idx < num_jumps and i >= jumps_fwd[j_idx]:
+                j_idx += 1
+            adj_offsets.append(rev_offsets[i] + j_idx * 256)
+        adj_offsets.append(table_start)
     elif fmt.is_jet4:
         num_cols = struct.unpack_from("<H", row, 0)[0]
         bitmask_sz = (num_cols + 7) // 8

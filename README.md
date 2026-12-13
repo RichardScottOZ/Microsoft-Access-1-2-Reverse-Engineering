@@ -35,7 +35,7 @@ Because of this, some rarely used Jet 1.x/2.0 edge cases (such as encrypted/comp
 
 ## Tested Sample Databases
 
-Verified (catalog, schema, CSV, and SQLite export) against 8 historical `.mdb` files from the CICA Shareware CD-ROM mirrors referenced in [microsoft-access-1-2](https://github.com/RichardScottOZ/microsoft-access-1-2):
+Verified (catalog, schema, CSV, and SQLite export) against 10 historical `.mdb` files from the CICA Shareware CD-ROM mirrors referenced in [microsoft-access-1-2](https://github.com/RichardScottOZ/microsoft-access-1-2) and the [epam/SciGlass](https://github.com/epam/SciGlass) Access 2.0 scientific database release:
 
 | Database | Source Archive | Detected Format | User Tables | Rows Exported |
 |---|---|---|---:|---:|
@@ -47,6 +47,8 @@ Verified (catalog, schema, CSV, and SQLite export) against 8 historical `.mdb` f
 | `DUMMY.MDB` | `INUMMDB.ZIP` (Aug 1995 CICA) | Jet 1.1 / Access 1.1 | 3 | 1 |
 | `LIT_CODE.MDB` | `LITBAS20.ZIP` (Aug 1995 CICA) | Jet 2.0 / Access 2.0 | 0 *(5 linked)* | 0 |
 | `LIT_DATA.MDB` | `LITBAS20.ZIP` (Aug 1995 CICA) | Jet 2.0 / Access 2.0 | 5 | 1 |
+| `Property.mdb` | `Property.zip` ([epam/SciGlass](https://github.com/epam/SciGlass) v1.0, 1.9 MB) | Jet 2.0 / Access 2.0 | 17 | 6,623 |
+| `select.MDB` | `select.zip` ([epam/SciGlass](https://github.com/epam/SciGlass) v1.0, 965 MB) | Jet 2.0 / Access 2.0 | 18 | 2,617,288 |
 
 ## License
 
