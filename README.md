@@ -27,6 +27,24 @@ python mdb_extract.py database.mdb --dump-page 0
 python mdb_extract.py a.mdb --diff-page 0 --diff-with b.mdb
 ```
 
+## Install and library use
+
+`ash
+pip install git+https://github.com/RichardScottOZ/Microsoft-Access-1-2-Reverse-Engineering.git   # or: pip install -e .
+`
+
+`python
+import mdb_extract as mx
+
+mx.detect_format("old.mdb")        # header only: {'name': 'Jet 2.0 / Access 2.0 (2 KB pages)', 'version': 9, 'page_size': 2048, ...}
+mx.list_tables("old.mdb")          # local table names (include_system=True adds MSys* tables)
+cols, rows = mx.read_table("old.mdb", "Tenement")       # all rows in memory
+cols, it = mx.iter_table("old.mdb", "Tenement")         # streamed rows
+mx.export_all("old.mdb", "csv_out")                     # every table -> CSV (as --export-all)
+`
+
+The command line is unchanged (python mdb_extract.py ...), and installing adds an mdb-extract command.
+
 ## Methodology
 
 The Jet 1.0, 1.1, and 2.0 format support in `mdb_extract.py` was developed through clean-room reverse engineering directly from early-1990s `.mdb` database files listed via [RichardScottOZ/microsoft-access-1-2](https://github.com/RichardScottOZ/microsoft-access-1-2) (specifically 1993–1995 CICA Shareware CD-ROM Access 1.x/2.0 archives). No Microsoft Jet 1.x/2.0 documentation or third-party Jet 1.x/2.0 parser source code was consulted—only empirical binary inspection of the sample files starting from general familiarity with Jet 3/4 concepts.

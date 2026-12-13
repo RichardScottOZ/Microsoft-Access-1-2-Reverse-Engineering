@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mdb-extract"
+version = "0.1.0"
+description = "Pure-Python reader / exporter for Microsoft Access .mdb files: Jet 1.0, 1.1, 2.0 (Access 1.x / 2.0), Jet 3 and Jet 4 / ACE"
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.10"
+dependencies = []
+keywords = ["access", "mdb", "jet", "database", "microsoft"]
+classifiers = ["Programming Language :: Python :: 3", "License :: OSI Approved :: MIT License", "Topic :: Database"]
+
+[project.urls]
+Homepage = "https://github.com/RichardScottOZ/Microsoft-Access-1-2-Reverse-Engineering"
+
+[project.scripts]
+mdb-extract = "mdb_extract:main"
+
+[tool.setuptools]
+py-modules = ["mdb_extract"]

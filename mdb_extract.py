@@ -1283,5 +1283,60 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-if __name__ == "__main__":
+# ---------------------------------------------------------------------------------------------------------------------
+# Library API (pip install .; import mdb_extract). Thin wrappers around the functions above; the CLI is unchanged.
+__version__ = "0.1.0"
+
+
+def _open(path, force_jet12: bool = False, force_jet3: bool = False, page_size: int | None = None):
+    """(data, fmt, data_pages) for a database file"""
+    data = Path(path).read_bytes()
+    fmt = resolve_jet_format(data, force_jet12=force_jet12, force_jet3=force_jet3, page_size=page_size)
+    data_pages = [p for p in range(len(data) // fmt.page_size) if data[p * fmt.page_size] == fmt.data_page_type]
+    return data, fmt, data_pages
+
+
+def detect_format(path) -> dict:
+    """Jet / ACE format from the page-0 header only: {'name', 'version', 'page_size', 'is_jet12', 'is_jet4'}"""
+    with open(path, "rb") as fh:
+        head = fh.read(0x1000)
+    fmt = detect_jet_format(head)
+    return {"name": fmt.name, "version": fmt.version, "page_size": fmt.page_size,
+            "is_jet12": bool(getattr(fmt, "is_jet12", False)), "is_jet4": bool(getattr(fmt, "is_jet4", False))}
+
+
+def list_tables(path, include_system: bool = False) -> list[str]:
+    """names of the local tables (MSysObjects type 1); system tables only with include_system"""
+    data, fmt, pages = _open(path)
+    return [name for _tdef, name in get_local_tables(data, pages, fmt, include_system=include_system)]
+
+
+def iter_table(path, name: str):
+    """(columns, row iterator) for one table; rows are lists of native Python values (streamed)"""
+    data, fmt, pages = _open(path)
+    tdef = {n: t for t, n in get_local_tables(data, pages, fmt, include_system=True)}.get(name)
+    if tdef is None:
+        raise KeyError(f"no table {name!r} in {path}")
+    _meta, columns = parse_tdef(data, tdef, fmt)
+    return [c.name for c in columns], iter_decoded_table_rows(data, pages, tdef, columns, fmt)
+
+
+def read_table(path, name: str) -> tuple[list[str], list[list[Any]]]:
+    """(columns, rows) for one table, all rows in memory"""
+    cols, rows = iter_table(path, name)
+    return cols, list(rows)
+
+
+def export_all(path, out_dir, include_system: bool = False) -> None:
+    """every local table to <out_dir>/<table>.csv (as --export-all)"""
+    data, fmt, pages = _open(path)
+    export_all_tables(data, pages, Path(out_dir), fmt, include_system=include_system)
+
+
+def main() -> None:
+    """command-line entry point (the mdb-extract script)"""
     inspect_mdb(parse_args())
+
+
+if __name__ == "__main__":
+    main()
