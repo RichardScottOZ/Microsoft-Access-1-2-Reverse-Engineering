@@ -1,4 +1,4 @@
-# Microsoft-Access--1-2-Reverse-Engineering
+# Microsoft-Access-1-2-Reverse-Engineering
 
 Reverse-engineering and pure-Python extraction tool for early Microsoft Access `.mdb` databases (**Jet 1.0 / Access 1.0**, **Jet 1.1 / Access 1.1**, **Jet 2.0 / Access 2.0**, as well as **Jet 3** and **Jet 4 / ACE**).
 
