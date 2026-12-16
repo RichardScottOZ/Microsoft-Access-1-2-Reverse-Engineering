@@ -68,6 +68,9 @@ Verified (catalog, schema, CSV, and SQLite export) against 10 historical `.mdb` 
 | `Property.mdb` | `Property.zip` ([epam/SciGlass](https://github.com/epam/SciGlass) v1.0, 1.9 MB) | Jet 2.0 / Access 2.0 | 17 | 6,623 |
 | `select.MDB` | `select.zip` ([epam/SciGlass](https://github.com/epam/SciGlass) v1.0, 965 MB) | Jet 2.0 / Access 2.0 | 18 | 2,617,288 |
 
+## Refereneces
+- https://github.com/bencurrandev/mdbcheck
+
 ## License
 
 This project is licensed under the [MIT License](LICENSE). This license applies to the code and documentation in this repository; any third-party historical `.mdb` sample files obtained from external archives remain subject to their respective terms.
